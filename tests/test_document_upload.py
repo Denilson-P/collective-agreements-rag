@@ -10,6 +10,7 @@ from app.adapters.minio_storage import MinIOStorageAdapter
 from app.adapters.qdrant_vector_store import QdrantVectorStoreAdapter
 from app.dependencies.qdrant import get_qdrant_vector_store
 from app.main import app
+from app.rag.document_validator import CollectiveAgreementValidator
 from app.routes.document_router.controller import DocumentUploadController
 from app.routes.document_router.route import (
     get_document_controller,
@@ -42,6 +43,7 @@ def client(upload_directory: Path, vector_store: MagicMock):
     service = DocumentUploadService(
         documents_dir=upload_directory,
         vector_store=vector_store,
+        document_validator=MagicMock(spec=CollectiveAgreementValidator),
     )
 
     controller = DocumentUploadController(service=service)
@@ -74,6 +76,7 @@ def minio_client(
         documents_dir=upload_directory,
         storage=minio_storage,
         vector_store=vector_store,
+        document_validator=MagicMock(spec=CollectiveAgreementValidator),
     )
 
     controller = DocumentUploadController(service=service)
@@ -125,9 +128,7 @@ def test_upload_valid_document(
         "chunks_created": 1,
     }
 
-    assert (
-        upload_directory / "convencao_teste.txt"
-    ).exists()
+    assert (upload_directory / "convencao_teste.txt").exists()
 
     vector_store.add_documents.assert_called_once()
 
@@ -246,9 +247,7 @@ def test_upload_removes_file_when_indexing_fails(
     vector_store: MagicMock,
 ) -> None:
     """Verify local and Qdrant cleanup when indexing fails."""
-    vector_store.add_documents.side_effect = RuntimeError(
-        "Simulated indexing failure"
-    )
+    vector_store.add_documents.side_effect = RuntimeError("Simulated indexing failure")
     with pytest.raises(RuntimeError, match="Simulated indexing failure"):
         send_document(
             client,
@@ -560,6 +559,8 @@ def test_upload_batch_rejects_duplicate_content_without_stopping(
     assert payload["indexed"] == 2
     assert payload["failed"] == 1
     assert [item["status"] for item in payload["results"]] == [
-        "indexed", "failed", "indexed"
+        "indexed",
+        "failed",
+        "indexed",
     ]
     assert vector_store.add_documents.call_count == 2
