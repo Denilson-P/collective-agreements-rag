@@ -1,4 +1,3 @@
-
 import hashlib
 import logging
 import re
@@ -11,6 +10,7 @@ from uuid import uuid4
 from app.adapters.minio_storage import MinIOStorageAdapter
 from app.adapters.qdrant_vector_store import QdrantVectorStoreAdapter
 from app.config import settings
+from app.rag.document_validator import CollectiveAgreementValidator
 from app.rag.ingestion import load_document, split_documents
 
 ALLOWED_EXTENSIONS = frozenset({".txt", ".pdf", ".docx", ".doc"})
@@ -43,6 +43,7 @@ class DocumentUploadService:
         documents_dir: Path | None = None,
         storage: MinIOStorageAdapter | None = None,
         vector_store: QdrantVectorStoreAdapter | None = None,
+        document_validator: CollectiveAgreementValidator | None = None,
     ) -> None:
         """Initialize the document upload service.
 
@@ -56,12 +57,15 @@ class DocumentUploadService:
                 processing an upload.
         """
         self.documents_dir = (
-            documents_dir
-            if documents_dir is not None
-            else settings.documents_dir
+            documents_dir if documents_dir is not None else settings.documents_dir
         )
         self.storage = storage
         self.vector_store = vector_store
+        self.document_validator = (
+            document_validator
+            if document_validator is not None
+            else CollectiveAgreementValidator()
+        )
 
     def upload(
         self,
@@ -146,9 +150,9 @@ class DocumentUploadService:
                 document = load_document(destination)
 
                 if document is None or not document.page_content.strip():
-                    raise ValueError(
-                        "Document does not contain extractable text."
-                    )
+                    raise ValueError("Document does not contain extractable text.")
+
+                self.document_validator.validate(document.page_content)
 
                 content_hash = self._content_hash(document.page_content)
 
@@ -165,9 +169,10 @@ class DocumentUploadService:
                     if existing.suffix.lower() not in ALLOWED_EXTENSIONS:
                         continue
                     previous = load_document(existing)
-                    if previous is not None and self._content_hash(
-                        previous.page_content
-                    ) == content_hash:
+                    if (
+                        previous is not None
+                        and self._content_hash(previous.page_content) == content_hash
+                    ):
                         raise FileExistsError(
                             "A document with identical text already exists."
                         )
@@ -180,14 +185,9 @@ class DocumentUploadService:
                 chunks = split_documents([document])
 
                 if not chunks:
-                    raise ValueError(
-                        "Document did not produce any text chunks."
-                    )
+                    raise ValueError("Document did not produce any text chunks.")
 
-                vector_ids = [
-                    str(uuid4())
-                    for _ in chunks
-                ]
+                vector_ids = [str(uuid4()) for _ in chunks]
 
                 if self.storage is not None:
                     self.storage.upload_file(
@@ -217,8 +217,7 @@ class DocumentUploadService:
                         )
                     except Exception:
                         logger.exception(
-                            "Failed to compensate Qdrant vectors "
-                            "for document: %s",
+                            "Failed to compensate Qdrant vectors for document: %s",
                             safe_filename,
                         )
 
@@ -227,8 +226,7 @@ class DocumentUploadService:
                         self.storage.delete_file(safe_filename)
                     except Exception:
                         logger.exception(
-                            "Failed to compensate MinIO object "
-                            "for document: %s",
+                            "Failed to compensate MinIO object for document: %s",
                             safe_filename,
                         )
 
@@ -237,8 +235,7 @@ class DocumentUploadService:
                         destination.unlink(missing_ok=True)
                     except OSError:
                         logger.exception(
-                            "Failed to remove local document "
-                            "after upload failure: %s",
+                            "Failed to remove local document after upload failure: %s",
                             destination,
                         )
 
@@ -286,8 +283,7 @@ class DocumentUploadService:
 
         if Path(filename).suffix.lower() not in ALLOWED_EXTENSIONS:
             raise ValueError(
-                "Unsupported document format. "
-                "Allowed formats: TXT, PDF, DOCX, DOC."
+                "Unsupported document format. Allowed formats: TXT, PDF, DOCX, DOC."
             )
 
         return filename

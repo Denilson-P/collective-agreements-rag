@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app.adapters.minio_storage import MinIOStorageAdapter
 from app.adapters.qdrant_vector_store import QdrantVectorStoreAdapter
 from app.main import app
+from app.rag.document_validator import CollectiveAgreementValidator
 from app.routes.document_router.constants import MAX_BATCH_FILES
 from app.routes.document_router.controller import DocumentUploadController
 from app.routes.document_router.route import get_document_controller
@@ -73,6 +74,7 @@ def client(
         documents_dir=upload_directory,
         storage=minio_storage,
         vector_store=vector_store,
+        document_validator=MagicMock(spec=CollectiveAgreementValidator),
     )
 
     controller = DocumentUploadController(service=service)
@@ -206,12 +208,9 @@ def test_batch_upload_duplicate_filename(
     assert data["results"][0]["status"] == "indexed"
     assert data["results"][1]["status"] == "failed"
 
-    assert (
-        upload_directory / "duplicado.txt"
-    ).read_bytes() == b"Documento original."
+    assert (upload_directory / "duplicado.txt").read_bytes() == b"Documento original."
 
     vector_store.add_documents.assert_called_once()
-
 
 
 def test_batch_upload_duplicate_content_with_different_filenames(
@@ -240,6 +239,7 @@ def test_batch_upload_duplicate_content_with_different_filenames(
     assert not (upload_directory / "convencao_renomeada.txt").exists()
     vector_store.add_documents.assert_called_once()
     minio_storage.upload_file.assert_called_once()
+
 
 def test_batch_upload_rejects_more_than_maximum_files(
     client: TestClient,
@@ -358,9 +358,7 @@ def test_batch_upload_propagates_qdrant_failure(
     minio_storage: MagicMock,
 ) -> None:
     """Verify unexpected indexing errors trigger document cleanup."""
-    vector_store.add_documents.side_effect = RuntimeError(
-        "Simulated Qdrant failure"
-    )
+    vector_store.add_documents.side_effect = RuntimeError("Simulated Qdrant failure")
 
     with pytest.raises(RuntimeError, match="Simulated Qdrant failure"):
         send_batch(
